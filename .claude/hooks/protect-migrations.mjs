@@ -1,29 +1,62 @@
-// owner: @flatdeh · why: editing an applied migration diverges existing databases from fresh ones · review-by: 2027-03-01
-// PreToolUse hook (Edit|Write|MultiEdit): exit 2 blocks changes to EXISTING files in db/migrations/.
-// Creating a new migration file is allowed.
-import { existsSync, appendFileSync, readFileSync } from "node:fs";
+// owner: @flatdeh · why: editing an applied migration diverges existing databases from fresh ones; review found Bash writes bypassed the Edit-only matcher · review-by: 2027-03-01
+// PreToolUse hook (Edit|Write|MultiEdit|NotebookEdit|Bash). Exit 2 blocks the call; stderr is the reason.
+// "Applied" = tracked in git. New, untracked migrations stay editable. Paths compare case-insensitively.
+import { appendFileSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { resolve, relative, sep } from "node:path";
 
 const root = process.env.CLAUDE_PROJECT_DIR ?? process.cwd();
-let payload = {};
+let payload;
 try {
   payload = JSON.parse(readFileSync(0, "utf8"));
 } catch {
   process.exit(0); // unreadable payload: do not block
 }
+const tool = payload.tool_name ?? "";
+const input = payload.tool_input ?? {};
 
-const target = payload.tool_input?.file_path;
-if (!target) process.exit(0);
-
-const abs = resolve(root, target);
-const rel = relative(root, abs).split(sep).join("/");
-
-if (rel.startsWith("db/migrations/") && existsSync(abs)) {
-  const msg = `BLOCKED: ${rel} is an applied migration and is immutable. Add a new numbered file in db/migrations/ instead (see the add-migration skill).`;
+function block(what, msg) {
   try {
-    appendFileSync(resolve(root, ".claude/hooks/protect-migrations.log"), `${new Date().toISOString()} ${payload.tool_name} ${rel} -> exit 2\n`);
+    appendFileSync(resolve(root, ".claude/hooks/protect-migrations.log"), `${new Date().toISOString()} ${tool} ${what} -> exit 2\n`);
   } catch {}
-  console.error(msg);
+  console.error(`BLOCKED: ${msg}`);
   process.exit(2);
+}
+
+function trackedMigrations() {
+  try {
+    const out = execFileSync("git", ["ls-files", "--", "db/migrations"], { cwd: root, encoding: "utf8" });
+    return new Set(out.split("\n").filter(Boolean).map((f) => f.toLowerCase()));
+  } catch {
+    return null; // not a git repo: fall back to "everything under db/migrations is applied"
+  }
+}
+
+if (tool === "Bash") {
+  // Redirects to /dev/null and fd duplications (2>&1) are not writes.
+  const cmd = String(input.command ?? "").replace(/\d*>>?\s*\/dev\/null/g, " ").replace(/\d*>&\d/g, " ");
+  const mentionsMigrations = /migrations/i.test(cmd);
+  const writes =
+    />/.test(cmd) || // any remaining redirect
+    /\b(sed|perl)\b[^|;&]*\s-\w*i/.test(cmd) || // in-place edit
+    /\b(tee|rm|mv|cp|truncate|dd|install|ln)\b/.test(cmd) ||
+    /\bgit\s+(checkout|restore|rm|mv)\b/.test(cmd);
+  if (mentionsMigrations && writes) {
+    block(
+      JSON.stringify(cmd.slice(0, 120)),
+      "this shell command writes near db/migrations/. Applied migrations are immutable; create a NEW numbered migration with the Write tool (see the add-migration skill). Read-only commands (cat, ls, grep) are fine.",
+    );
+  }
+  process.exit(0);
+}
+
+const target = input.file_path ?? input.notebook_path;
+if (!target) process.exit(0);
+const rel = relative(root, resolve(root, target)).split(sep).join("/").toLowerCase();
+if (!rel.startsWith("db/migrations/")) process.exit(0);
+
+const tracked = trackedMigrations();
+if (tracked === null || tracked.has(rel)) {
+  block(rel, `${rel} is an applied migration (tracked in git) and is immutable. Add a new numbered file in db/migrations/ instead (see the add-migration skill).`);
 }
 process.exit(0);

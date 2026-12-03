@@ -11,11 +11,11 @@ Levels: **L0** no agent · **L1** agent suggests, human writes · **L2** agent w
 
 | Change type | Level | Evidence that earns this level | Who signs off |
 |---|---|---|---|
-| Business rule / API route (`lib/tasks.ts`, `app/api/**`) | L3 | A test per rule and per status code (400/422/201); `npm test` + `npm run typecheck` exit 0 | @flatdeh Any team member reviews the PR |
+| Business rule / API route (`lib/tasks.ts`, `app/api/**`) | L3 | A `lib/tasks.test.ts` test per business rule (each limit just inside and just outside); route handlers stay thin (bad body → 400, `RuleViolation` → 422) and are checked in PR review — there are no route tests yet; `npm test` + `npm run typecheck` exit 0 | @flatdeh Any team member reviews the PR |
 | New DB migration (new file in `db/migrations/`) | L2 | Applies on a fresh `:memory:` DB via tests; `check` constraints mirror `lib/tasks.ts`; rollback = a follow-up migration | @flatdeh Any team member reviews the PR |
-| Editing an applied migration | L0 | Blocked by the `protect-migrations` hook (exit 2) | — |
+| Editing an applied migration | L0 | `protect-migrations` PreToolUse hook blocks Edit/Write and Bash writes (exit 2); `check-migrations` PostToolUse hook flags any tracked migration that differs from HEAD; both covered by `.claude/hooks/hooks.test.ts` in `npm test` | — |
 | Harness files (`AGENTS.md`, `.claude/**`, `docs/ai/**`) | L1 | Agent proposes; A/B note shows the behaviour change | CODEOWNERS |
-| Secrets, `.env*`, force-push | L0 | Denied in `.claude/settings.json` | — |
+| Secrets, `.env*`, force-push | L0 | `.env` reads and force-push denied in `.claude/settings.json`; `protect-env` hook blocks `.env*` (except `.env.example`) via Read, Grep, Glob and Bash | — |
 
 Rule of thumb: a change type goes one level up only when its check is cheap, independent of the agent, and runs every time.
 
