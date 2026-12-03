@@ -1,11 +1,13 @@
 // owner: @flatdeh · why: hooks are code; a regex change must not silently open a bypass the review found · review-by: 2027-03-01
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { spawnSync, execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const root = resolve(__dirname, "../..");
+// Each case spawns node + git; under load (A/B: 8 agents in parallel) the default 5 s timeout flaked once.
+vi.setConfig({ testTimeout: 30_000 });
 const hook = (name: string) => join(root, ".claude/hooks", `${name}.mjs`);
 
 function run(name: string, payload: unknown, cwd = root) {

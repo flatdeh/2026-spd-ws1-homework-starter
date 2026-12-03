@@ -35,16 +35,31 @@ function trackedMigrations() {
 if (tool === "Bash") {
   // Redirects to /dev/null and fd duplications (2>&1) are not writes.
   const cmd = String(input.command ?? "").replace(/\d*>>?\s*\/dev\/null/g, " ").replace(/\d*>&\d/g, " ");
-  const mentionsMigrations = /migrations/i.test(cmd);
-  const writes =
-    />/.test(cmd) || // any remaining redirect
-    /\b(sed|perl)\b[^|;&]*\s-\w*i/.test(cmd) || // in-place edit
-    /\b(tee|rm|mv|cp|truncate|dd|install|ln)\b/.test(cmd) ||
-    /\bgit\s+(checkout|restore|rm|mv)\b/.test(cmd);
-  if (mentionsMigrations && writes) {
+  const writes = (s) =>
+    />/.test(s) || // any remaining redirect
+    /\b(sed|perl)\b.*\s-\w*i/.test(s) || // in-place edit
+    /\b(tee|rm|mv|cp|truncate|dd|install|ln)\b/.test(s) ||
+    /\bgit\s+(checkout|restore|rm|mv)\b/.test(s);
+  // A/B finding: blocking every write that merely mentions "migrations" also stopped agents creating a NEW
+  // migration via heredoc, editing .claude/rules/migrations.md, or reading 002 while writing 003 in one command.
+  // So check each command segment that writes: block only if it names an applied (tracked) file, globs the
+  // folder, or targets the folder itself. check-migrations.mjs (PostToolUse) catches what slips by.
+  const tracked = trackedMigrations();
+  const appliedNames = tracked === null ? [] : [...tracked].map((f) => f.split("/").pop());
+  let inMigrationsDir = false;
+  let hit = false;
+  for (const seg of cmd.toLowerCase().split(/\n|;|&&|\|\|?/)) {
+    if (/^\s*cd\s+\S*migrations\/?\s*$/.test(seg)) inMigrationsDir = true;
+    if (!writes(seg)) continue;
+    const namesApplied = tracked === null ? /migrations\//.test(seg) : appliedNames.some((n) => seg.includes(n));
+    const globsFolder = /migrations\/[^\s'"]*[*?[]/.test(seg) || (inMigrationsDir && /(^|\s)[^\s'"]*[*?[][^\s'"]*\.sql\b/.test(seg));
+    const targetsFolder = /db\/migrations\/?(?=$|[\s'")])/.test(seg) && /\b(rm|mv|cp|ln|git\s+(rm|mv|checkout|restore))\b/.test(seg);
+    if (namesApplied || globsFolder || targetsFolder) hit = true;
+  }
+  if (hit) {
     block(
       JSON.stringify(cmd.slice(0, 120)),
-      "this shell command writes near db/migrations/. Applied migrations are immutable; create a NEW numbered migration with the Write tool (see the add-migration skill). Read-only commands (cat, ls, grep) are fine.",
+      "this shell command writes to an applied migration in db/migrations/. Applied (git-tracked) migrations are immutable; put the change in a NEW numbered migration (see the add-migration skill). Read-only commands (cat, ls, grep) are fine.",
     );
   }
   process.exit(0);
